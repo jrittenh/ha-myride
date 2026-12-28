@@ -88,6 +88,9 @@ class MockSensorEntity:
 class MockTrackerEntity:
     pass
 
+class MockConfigEntryNotReady(Exception):
+    pass
+
 # Define and register mocks
 ha_config_entries = MagicMock()
 ha_config_entries.ConfigFlow = MockConfigFlow
@@ -114,6 +117,9 @@ ha_mock.helpers = ha_helpers
 ha_mock.const = ha_const
 ha_mock.util = ha_util
 
+ha_exceptions = MagicMock()
+ha_exceptions.ConfigEntryNotReady = MockConfigEntryNotReady
+
 # Set up sensor and tracker submodules
 ha_sensor = MagicMock()
 ha_sensor.SensorEntity = MockSensorEntity
@@ -134,7 +140,7 @@ sys.modules["homeassistant.helpers.update_coordinator"] = ha_helpers.update_coor
 sys.modules["homeassistant.helpers.entity_platform"] = ha_helpers.entity_platform
 sys.modules["homeassistant.helpers.entity_registry"] = ha_entity_registry
 sys.modules["homeassistant.const"] = ha_const
-sys.modules["homeassistant.exceptions"] = MagicMock()
+sys.modules["homeassistant.exceptions"] = ha_exceptions
 
 # Register util and util.dt
 sys.modules["homeassistant.util"] = ha_util

@@ -48,6 +48,7 @@ class LoginServer:
         self.refresh_token = "refresh-1"
         self.page_status = 200
         self.post_status = 200
+        self.token_status = 200
         self.needs_mfa = False
         self.callback_state = None
         self.requests = []
@@ -90,6 +91,8 @@ class LoginServer:
     async def token(self, request):
         form = await request.post()
         self.requests.append(form["grant_type"])
+        if self.token_status != 200:
+            return web.Response(status=self.token_status, content_type="text/html", text="<html>Unavailable</html>")
         if form["grant_type"] == "refresh_token":
             if form["refresh_token"] != self.refresh_token:
                 return web.json_response({"error": "invalid_grant"}, status=400)
@@ -120,6 +123,7 @@ async def login_server(monkeypatch):
         yield handler
 
 
+@pytest.mark.asyncio
 async def test_login_success(login_server):
     api = MyRideAPI()
 
@@ -131,6 +135,7 @@ async def test_login_success(login_server):
     assert login_server.requests == ["authorize", "login", "authorization_code"]
 
 
+@pytest.mark.asyncio
 async def test_login_renews_without_password(login_server):
     api = MyRideAPI(refresh_token="refresh-1")
 
@@ -142,6 +147,7 @@ async def test_login_renews_without_password(login_server):
     assert login_server.requests == ["refresh_token"]
 
 
+@pytest.mark.asyncio
 async def test_login_signs_in_again_when_refresh_token_expired(login_server):
     api = MyRideAPI(refresh_token="expired")
 
@@ -151,6 +157,7 @@ async def test_login_signs_in_again_when_refresh_token_expired(login_server):
     assert api.refresh_token == "refresh-1"
 
 
+@pytest.mark.asyncio
 async def test_login_rejected_password_is_sent_once(login_server):
     api = MyRideAPI()
 
@@ -161,6 +168,7 @@ async def test_login_rejected_password_is_sent_once(login_server):
     assert login_server.requests.count("login") == 1
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("field, value", [
     ("page_status", 503),
     ("post_status", 503),
@@ -169,6 +177,7 @@ async def test_login_rejected_password_is_sent_once(login_server):
     ("post_status", 400),
     ("needs_mfa", True),
     ("callback_state", "someone-else"),
+    ("token_status", 502),
 ])
 async def test_login_not_finished_can_be_retried(login_server, field, value):
     api = MyRideAPI()
@@ -182,6 +191,7 @@ async def test_login_not_finished_can_be_retried(login_server, field, value):
     assert await api.async_login("test@example.com", "right") == ["district-1"]
 
 
+@pytest.mark.asyncio
 async def test_login_network_error(monkeypatch):
     monkeypatch.setattr(api_module, "AUTHORIZE_URL", "http://localhost:1/oauth2/authorize")
 

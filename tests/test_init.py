@@ -1,8 +1,9 @@
 import pytest
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, AsyncMock, patch
-from custom_components.myride import MyRideDataUpdateCoordinator
+from custom_components.myride import MyRideDataUpdateCoordinator, async_setup_entry
 from custom_components.myride.api import MyRideAPIError, MyRideAuthError
+from homeassistant.exceptions import ConfigEntryNotReady
 import homeassistant.util.dt as dt_util
 
 @pytest.mark.asyncio
@@ -298,3 +299,11 @@ async def test_async_migrate_entity_ids_route_name_with_am_word():
 
 
 
+
+@pytest.mark.asyncio
+async def test_setup_entry_retries_when_sign_in_is_unavailable():
+    entry = MagicMock(data={"username": "test@example.com", "password": "password123", "district_id": "district-1"})
+
+    with patch("custom_components.myride.MyRideAPI.async_login", AsyncMock(side_effect=MyRideAPIError("Unavailable"))):
+        with pytest.raises(ConfigEntryNotReady):
+            await async_setup_entry(MagicMock(), entry)

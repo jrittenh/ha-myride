@@ -4,11 +4,10 @@ import html
 import logging
 import re
 import secrets
+import jwt
+import aiohttp
 from typing import List, Dict, Any, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
-
-import aiohttp
-import jwt
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,17 +53,14 @@ class MyRideAPI:
             self._session = aiohttp.ClientSession()
         return self._session
 
-    def _new_login_session(self) -> aiohttp.ClientSession:
-        """Create a session with its own cookies, which the sign-in page needs."""
-        return aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(), timeout=LOGIN_TIMEOUT)
-
     async def async_login(self, username: str, password: str) -> List[str]:
         """Renew the tokens, or sign in when that isn't possible, and return the list of district IDs.
 
-        A rejected password isn't sent again, so that retries can't lock the account.
+        Until the integration is reloaded, a rejected password isn't sent again, so that retries can't lock the account.
         """
         try:
-            async with self._new_login_session() as session:
+            # Its own cookies, which the login page needs
+            async with aiohttp.ClientSession(timeout=LOGIN_TIMEOUT) as session:
                 if self.refresh_token:
                     try:
                         return await self._async_request_tokens(
@@ -88,7 +84,11 @@ class MyRideAPI:
                     },
                 )
         except (aiohttp.ClientError, TimeoutError) as err:
+            _LOGGER.error("Network error during login request: %s", type(err).__name__)
             raise MyRideAPIError(f"Network error during authentication: {type(err).__name__}") from err
+        except (MyRideAuthError, MyRideAPIError) as err:
+            _LOGGER.warning("Authentication failed: %s", err)
+            raise
 
     async def _async_sign_in(
         self, session: aiohttp.ClientSession, username: str, password: str, verifier: str
@@ -106,6 +106,8 @@ class MyRideAPI:
             "code_challenge_method": "S256",
         }
         async with session.get(AUTHORIZE_URL, params=params) as resp:
+            if resp.status != 200:
+                raise MyRideAPIError(f"My Ride K-12 sign-in is unavailable (status {resp.status})")
             page = await resp.text()
             page_url = str(resp.url)
 
@@ -142,7 +144,10 @@ class MyRideAPI:
         """Get tokens, keep them, and return the list of district IDs."""
         async with session.post(TOKEN_URL, data={"client_id": CLIENT_ID, **data}) as resp:
             status = resp.status
-            tokens = await resp.json(content_type=None) or {}
+            try:
+                tokens = await resp.json(content_type=None) or {}
+            except ValueError as err:
+                raise MyRideAPIError(f"Token request failed (status {status})") from err
         if status != 200:
             error = tokens.get("error", "unknown_error")
             if error == "invalid_grant":
