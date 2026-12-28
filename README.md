@@ -13,7 +13,7 @@ This integration has been reverse-engineered from the My Ride K-12 API and authe
   * **Next Bus Stop:** Reports the name of the next scheduled stop, along with attributes for planned arrival time, actual arrival time, eta, and bus number.
   * **Bus Status:** Reports status (e.g., *On Time*, *Late*, *Early*, *Completed*, *Not Active*) and attributes like the driver's name.
 * **Dynamic Polling:** Uses a smart update coordinator that polls bus locations every **30 seconds** only when a route is scheduled to run today and the current time is active. Otherwise, it scales back to **15 minutes** (passive mode) to prevent API rate-limiting or account lockout.
-* **Self-Healing Auth:** Signs in through the My Ride K-12 login page, then renews the session in the background, signing in again only when it has ended. A rejected password is never sent twice.
+* **Self-Healing Auth:** Signs in through the My Ride K-12 login page and keeps session tokens in-memory. Automatically renews the session in the background, and signs in again when it expires.
 
 ---
 
