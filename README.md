@@ -13,7 +13,7 @@ This integration has been reverse-engineered from the My Ride K-12 API and authe
   * **Next Bus Stop:** Reports the name of the next scheduled stop, along with attributes for planned arrival time, actual arrival time, eta, and bus number.
   * **Bus Status:** Reports status (e.g., *On Time*, *Late*, *Early*, *Completed*, *Not Active*) and attributes like the driver's name.
 * **Dynamic Polling:** Uses a smart update coordinator that polls bus locations every **30 seconds** only when a route is scheduled to run today and the current time is active. Otherwise, it scales back to **15 minutes** (passive mode) to prevent API rate-limiting or account lockout.
-* **Self-Healing Auth:** Keeps credentials secure and handles AWS Cognito session tokens in-memory. Automatically triggers re-login and retrieves fresh Cognito access/refresh tokens in the background when sessions expire.
+* **Self-Healing Auth:** Signs in through the My Ride K-12 login page and keeps session tokens in-memory. Automatically renews the session in the background, and signs in again when it expires.
 
 ---
 
@@ -51,7 +51,7 @@ This integration has been reverse-engineered from the My Ride K-12 API and authe
 ## Security & Privacy
 
 * **100% Local Execution:** All network communication goes directly from your local Home Assistant instance to the official Tyler Tech endpoints (`https://myridek12.tylerapi.com` and Cognito). No intermediate servers, proxies, or analytics trackers are used.
-* **Secure Storage:** Your login credentials are encrypted and stored in Home Assistant's secure storage. Authentication tokens are held in-memory and never written to disk.
+* **Storage:** Home Assistant keeps the email and password in its own config storage, which isn't encrypted. Session tokens are held in memory and never written to disk.
 * **Log Sanitization:** Sensitive private data (e.g., student names, home addresses, coordinates, and Cognito Bearer headers) are filtered and never logged to `homeassistant.log`, even when debug logging is active.
 
 ---

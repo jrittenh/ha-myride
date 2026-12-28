@@ -13,7 +13,7 @@ This repository adheres to Justin's global operational profile and system conven
 ### Core Architecture & Components
 * `custom_components/myride/`
   * `__init__.py`: Component lifecycle (`async_setup_entry`, `async_unload_entry`), `MyRideDataUpdateCoordinator`, and real-time SignalR WebSocket worker task (`_async_run_signalr`).
-  * `api.py`: `MyRideAPI` handling AWS Cognito authentication (`USER_PASSWORD_AUTH`) and REST API endpoints (`/api/student`, `/api/bus`).
+  * `api.py`: `MyRideAPI` handling sign-in through the My Ride K-12 login page (Cognito hosted UI, authorization code with PKCE) and REST API endpoints (`/api/student`, `/api/bus`).
   * `config_flow.py`: Home Assistant UI configuration flow, authenticating against Cognito and discovering linked school district tenants.
   * `const.py`: Domain constants, default polling intervals, and field access helpers (`get_field`).
   * `sensor.py`: Student route sensors (`MyRideNextStopSensor`, `MyRideBusStatusSensor`).

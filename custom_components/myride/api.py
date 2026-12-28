@@ -1,11 +1,23 @@
+import base64
+import hashlib
+import html
 import logging
+import re
+import secrets
 import jwt
 import aiohttp
 from typing import List, Dict, Any, Optional
+from urllib.parse import parse_qs, urljoin, urlparse
 
 _LOGGER = logging.getLogger(__name__)
 
-COGNITO_URL = "https://cognito-idp.us-east-1.amazonaws.com/"
+LOGIN_BASE_URL = "https://login.myridek12.tylerapp.com"
+AUTHORIZE_URL = f"{LOGIN_BASE_URL}/oauth2/authorize"
+TOKEN_URL = f"{LOGIN_BASE_URL}/oauth2/token"
+REDIRECT_URI = "https://myridek12.tylerapp.com/authentication/login-callback"
+SCOPES = "openid email phone profile aws.cognito.signin.user.admin"
+WRONG_PASSWORD_TEXT = "Incorrect username or password"
+LOGIN_TIMEOUT = aiohttp.ClientTimeout(total=30)
 API_BASE_URL = "https://myridek12.tylerapi.com"
 CLIENT_ID = "3c5382gsq7g13djnejo98p2d98"
 
@@ -33,6 +45,7 @@ class MyRideAPI:
         self.id_token = id_token
         self.refresh_token = refresh_token
         self.district_id = district_id
+        self._is_password_rejected = False
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """Get or create ClientSession."""
@@ -41,56 +54,114 @@ class MyRideAPI:
         return self._session
 
     async def async_login(self, username: str, password: str) -> List[str]:
-        """Log in via Cognito USER_PASSWORD_AUTH and return list of district IDs."""
-        session = await self._get_session()
-        
-        headers = {
-            "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth",
-            "Content-Type": "application/x-amz-json-1.1",
-            "User-Agent": "myridek12"
-        }
-        
-        payload = {
-            "AuthFlow": "USER_PASSWORD_AUTH",
-            "ClientId": CLIENT_ID,
-            "AuthParameters": {
-                "USERNAME": username,
-                "PASSWORD": password
-            }
-        }
-        
-        _LOGGER.info("Attempting login to My Ride K-12 Cognito user pool")
-        
+        """Renew the tokens, or sign in when that isn't possible, and return the list of district IDs.
+
+        Until the integration is reloaded, a rejected password isn't sent again, so that retries can't lock the account.
+        """
         try:
-            async with session.post(COGNITO_URL, json=payload, headers=headers) as resp:
-                resp_json = await resp.json(content_type=None)
-                
-                if resp.status != 200:
-                    error_type = resp_json.get("__type")
-                    msg = resp_json.get("message", "Unknown auth error")
-                    _LOGGER.warning("Authentication failed with status %s: %s", resp.status, error_type)
-                    if error_type == "NotAuthorizedException":
-                        raise MyRideAuthError(msg)
-                    raise MyRideAPIError(f"Cognito auth failed: {msg}")
-                
-                auth_result = resp_json.get("AuthenticationResult", {})
-                self.access_token = auth_result.get("AccessToken")
-                self.id_token = auth_result.get("IdToken")
-                self.refresh_token = auth_result.get("RefreshToken")
-                
-                # Parse groups/districts from the ID Token claims securely (no signature check)
-                try:
-                    claims = jwt.decode(self.id_token, options={"verify_signature": False})
-                    districts = claims.get("cognito:groups", [])
-                    _LOGGER.info("Authentication successful. Linked districts count: %s", len(districts))
-                    return districts
-                except Exception as token_err:
-                    _LOGGER.error("Failed to decode Cognito ID token: %s", token_err)
-                    raise MyRideAPIError("Failed to parse linked districts from token claims.")
-                    
-        except aiohttp.ClientError as err:
-            _LOGGER.error("Network error during login request: %s", err)
-            raise MyRideAPIError(f"Network error during authentication: {err}")
+            # Its own cookies, which the login page needs
+            async with aiohttp.ClientSession(timeout=LOGIN_TIMEOUT) as session:
+                if self.refresh_token:
+                    try:
+                        return await self._async_request_tokens(
+                            session, {"grant_type": "refresh_token", "refresh_token": self.refresh_token}
+                        )
+                    except MyRideAuthError:
+                        _LOGGER.info("My Ride K-12 session ended, signing in again")
+                        self.refresh_token = None
+
+                if self._is_password_rejected:
+                    raise MyRideAuthError("The email or password was rejected; remove the integration and add it again to change it.")
+                verifier = secrets.token_urlsafe(64)
+                code = await self._async_sign_in(session, username, password, verifier)
+                return await self._async_request_tokens(
+                    session,
+                    {
+                        "grant_type": "authorization_code",
+                        "code": code,
+                        "redirect_uri": REDIRECT_URI,
+                        "code_verifier": verifier,
+                    },
+                )
+        except (aiohttp.ClientError, TimeoutError) as err:
+            _LOGGER.error("Network error during login request: %s", type(err).__name__)
+            raise MyRideAPIError(f"Network error during authentication: {type(err).__name__}") from err
+        except (MyRideAuthError, MyRideAPIError) as err:
+            _LOGGER.warning("Authentication failed: %s", err)
+            raise
+
+    async def _async_sign_in(
+        self, session: aiohttp.ClientSession, username: str, password: str, verifier: str
+    ) -> str:
+        """Sign in on the My Ride K-12 login page and return the authorization code."""
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        state = secrets.token_hex(16)
+        params = {
+            "client_id": CLIENT_ID,
+            "redirect_uri": REDIRECT_URI,
+            "response_type": "code",
+            "scope": SCOPES,
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        async with session.get(AUTHORIZE_URL, params=params) as resp:
+            if resp.status != 200:
+                raise MyRideAPIError(f"My Ride K-12 sign-in is unavailable (status {resp.status})")
+            page = await resp.text()
+            page_url = str(resp.url)
+
+        form = re.search(r'<form\b[^>]*\baction="([^"]+)"', page)
+        csrf = re.search(r'name="(_?csrf)"\s+value="([^"]+)"', page)
+        if not form or not csrf:
+            raise MyRideAPIError("The My Ride K-12 login page has changed")
+        login_url = urljoin(page_url, html.unescape(form.group(1)))
+        if not login_url.startswith(f"{LOGIN_BASE_URL}/"):
+            raise MyRideAPIError("The My Ride K-12 login page points somewhere unexpected")
+
+        data = {
+            csrf.group(1): html.unescape(csrf.group(2)),
+            "username": username,
+            "password": password,
+            "cognitoAsfData": "",
+        }
+        async with session.post(login_url, data=data, allow_redirects=False) as resp:
+            status = resp.status
+            location = resp.headers.get("Location", "")
+            reply = await resp.text()
+
+        if location.startswith(REDIRECT_URI):
+            query = parse_qs(urlparse(location).query)
+            if query.get("state") == [state] and query.get("code"):
+                return query["code"][0]
+        # Every login page has the text for this error in its scripts; it's only shown when the password is wrong.
+        if status == 200 and WRONG_PASSWORD_TEXT in re.sub(r"<script\b.*?</script>", "", reply, flags=re.DOTALL):
+            self._is_password_rejected = True
+            raise MyRideAuthError("My Ride K-12 didn't accept the email or password")
+        raise MyRideAPIError(f"My Ride K-12 sign-in didn't finish (status {status})")
+
+    async def _async_request_tokens(self, session: aiohttp.ClientSession, data: Dict[str, str]) -> List[str]:
+        """Get tokens, keep them, and return the list of district IDs."""
+        async with session.post(TOKEN_URL, data={"client_id": CLIENT_ID, **data}) as resp:
+            status = resp.status
+            try:
+                tokens = await resp.json(content_type=None) or {}
+            except ValueError as err:
+                raise MyRideAPIError(f"Token request failed (status {status})") from err
+        if status != 200:
+            error = tokens.get("error", "unknown_error")
+            if error == "invalid_grant":
+                raise MyRideAuthError("My Ride K-12 needs a new sign-in")
+            raise MyRideAPIError(f"Token request failed: {error}")
+
+        self.access_token = tokens.get("access_token")
+        self.id_token = tokens.get("id_token")
+        self.refresh_token = tokens.get("refresh_token") or self.refresh_token
+        try:
+            claims = jwt.decode(self.id_token, options={"verify_signature": False})
+        except jwt.PyJWTError as err:
+            raise MyRideAPIError("Failed to parse linked districts from token claims.") from err
+        return claims.get("cognito:groups", [])
 
     def _get_headers(self) -> Dict[str, str]:
         """Build headers required by My Ride K-12 APIs."""
