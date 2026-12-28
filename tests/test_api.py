@@ -40,11 +40,16 @@ class MockResponse:
 class LoginServer:
     """Stands in for the My Ride K-12 login service."""
 
+    # Every page of the real one has this
+    PAGE_SCRIPT = '<script>{"invalidUserNameOrPassword":"Incorrect username or password."}</script>'
+
     def __init__(self):
         self.password = "right"
         self.refresh_token = "refresh-1"
         self.page_status = 200
         self.post_status = 200
+        self.needs_mfa = False
+        self.callback_state = None
         self.requests = []
         self.challenge = None
         self.state = None
@@ -62,7 +67,7 @@ class LoginServer:
             return web.Response(status=self.page_status, text="Unavailable")
         return web.Response(
             content_type="text/html",
-            text='<form method="post" action="/login?client_id=a&amp;x=1"><input type="hidden" name="csrf" value="csrf-1"/>',
+            text=self.PAGE_SCRIPT + '<form method="post" action="/login?client_id=a&amp;x=1"><input type="hidden" name="csrf" value="csrf-1"/>',
         )
 
     async def login(self, request):
@@ -72,10 +77,15 @@ class LoginServer:
         assert request.cookies["XSRF-TOKEN"] == "cookie-1"
         assert form["csrf"] == "csrf-1"
         if self.post_status != 200:
-            return web.Response(status=self.post_status)
+            return web.Response(status=self.post_status, content_type="text/html", text=self.PAGE_SCRIPT)
         if form["password"] != self.password:
-            return web.Response(text="Incorrect username or password")
-        raise web.HTTPFound(f"{api_module.REDIRECT_URI}?code=code-1&state={self.state}")
+            return web.Response(
+                content_type="text/html", text=self.PAGE_SCRIPT + "<div>Incorrect username or password.</div>"
+            )
+        if self.needs_mfa:
+            return web.Response(content_type="text/html", text=self.PAGE_SCRIPT + "<div>Enter the code</div>")
+        state = self.callback_state or self.state
+        raise web.HTTPFound(f"{api_module.REDIRECT_URI}?code=code-1&state={state}")
 
     async def token(self, request):
         form = await request.post()
@@ -151,14 +161,23 @@ async def test_login_rejected_password_is_sent_once(login_server):
     assert login_server.requests.count("login") == 1
 
 
-@pytest.mark.parametrize("field, status", [("page_status", 503), ("post_status", 503), ("post_status", 429)])
-async def test_login_unavailable_can_be_retried(login_server, field, status):
+@pytest.mark.parametrize("field, value", [
+    ("page_status", 503),
+    ("post_status", 503),
+    ("post_status", 429),
+    ("post_status", 403),
+    ("post_status", 400),
+    ("needs_mfa", True),
+    ("callback_state", "someone-else"),
+])
+async def test_login_not_finished_can_be_retried(login_server, field, value):
     api = MyRideAPI()
-    setattr(login_server, field, status)
+    working = getattr(login_server, field)
+    setattr(login_server, field, value)
 
     with pytest.raises(MyRideAPIError):
         await api.async_login("test@example.com", "right")
-    setattr(login_server, field, 200)
+    setattr(login_server, field, working)
 
     assert await api.async_login("test@example.com", "right") == ["district-1"]
 

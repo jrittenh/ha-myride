@@ -17,6 +17,7 @@ AUTHORIZE_URL = f"{LOGIN_BASE_URL}/oauth2/authorize"
 TOKEN_URL = f"{LOGIN_BASE_URL}/oauth2/token"
 REDIRECT_URI = "https://myridek12.tylerapp.com/authentication/login-callback"
 SCOPES = "openid email phone profile aws.cognito.signin.user.admin"
+WRONG_PASSWORD_TEXT = "Incorrect username or password"
 LOGIN_TIMEOUT = aiohttp.ClientTimeout(total=30)
 API_BASE_URL = "https://myridek12.tylerapi.com"
 CLIENT_ID = "3c5382gsq7g13djnejo98p2d98"
@@ -74,7 +75,7 @@ class MyRideAPI:
                         self.refresh_token = None
 
                 if self._is_password_rejected:
-                    raise MyRideAuthError("The email or password was rejected; add the integration again to change it.")
+                    raise MyRideAuthError("The email or password was rejected; remove the integration and add it again to change it.")
                 verifier = secrets.token_urlsafe(64)
                 code = await self._async_sign_in(session, username, password, verifier)
                 return await self._async_request_tokens(
@@ -125,15 +126,17 @@ class MyRideAPI:
         async with session.post(login_url, data=data, allow_redirects=False) as resp:
             status = resp.status
             location = resp.headers.get("Location", "")
+            reply = await resp.text()
 
         if location.startswith(REDIRECT_URI):
             query = parse_qs(urlparse(location).query)
             if query.get("state") == [state] and query.get("code"):
                 return query["code"][0]
-        if status >= 500 or status == 429:
-            raise MyRideAPIError(f"My Ride K-12 sign-in is unavailable (status {status})")
-        self._is_password_rejected = True
-        raise MyRideAuthError("My Ride K-12 didn't accept the email or password")
+        # Every login page has the text for this error in its scripts; it's only shown when the password is wrong.
+        if status == 200 and WRONG_PASSWORD_TEXT in re.sub(r"<script\b.*?</script>", "", reply, flags=re.DOTALL):
+            self._is_password_rejected = True
+            raise MyRideAuthError("My Ride K-12 didn't accept the email or password")
+        raise MyRideAPIError(f"My Ride K-12 sign-in didn't finish (status {status})")
 
     async def _async_request_tokens(self, session: aiohttp.ClientSession, data: Dict[str, str]) -> List[str]:
         """Get tokens, keep them, and return the list of district IDs."""
